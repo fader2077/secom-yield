@@ -53,6 +53,15 @@ def forward(x, y, order, kind) -> list[dict]:
     return out
 
 
+def swap_within_class(y, seed: int) -> np.ndarray:
+    """A shuffle that leaves the pass/fail sequence as it was."""
+    rng, order = np.random.default_rng(seed), np.arange(len(y))
+    for c in (0, 1):
+        i = np.flatnonzero(y == c)
+        order[i] = rng.permutation(i)
+    return order
+
+
 def mean(rows: list[dict], key: str = "auroc") -> float:
     return float(np.mean([r[key] for r in rows]))
 
@@ -76,6 +85,12 @@ def selection(x, y, seed: int) -> tuple[float, float]:
     return float(np.mean(honest)), float(np.mean(leaky))
 
 
+def strict(par, x, y, kind: str, n: int, observed: float) -> dict:
+    null = np.array([mean(s) for s in par(delayed(forward)(x, y, swap_within_class(y, s), kind) for s in range(n))])
+    return {"strict_auroc": float(null.mean()), "strict_95": np.percentile(null, [2.5, 97.5]).tolist(),
+            "strict_p": float((1 + (null <= observed).sum()) / (n + 1))}
+
+
 def main() -> None:
     x, y, t = load()
     assert x.shape == (1567, 590) and y.sum() == 104, (x.shape, y.sum())
@@ -88,12 +103,14 @@ def main() -> None:
             res[kind] = {"time": time_order, "time_auroc": mean(time_order), "shuffled_auroc": float(null.mean()),
                          "shuffled_95": np.percentile(null, [2.5, 97.5]).tolist(),
                          "p": float((1 + (null <= mean(time_order)).sum()) / (n + 1)),
+                         **strict(par, x, y, kind, n, mean(time_order)),
                          "time_recall": mean(time_order, "recall_top10"),
                          "shuffled_recall": float(np.mean([mean(s, "recall_top10") for s in shuffled]))}
         pairs = np.array(par(delayed(selection)(x, y, s) for s in range(20)))
     gain = pairs[:, 1] - pairs[:, 0]
     res["selection"] = {"honest": float(pairs[:, 0].mean()), "leaky": float(pairs[:, 1].mean()),
                         "gain": float(gain.mean()), "higher": int((gain > 0).sum())}
+    res["first_fail_rate"] = float(y[: len(y) // BLOCKS].mean())
     (HERE / "results.json").write_text(json.dumps(res, indent=1), encoding="utf-8")
     report(res, t)
 
@@ -114,7 +131,11 @@ def report(res: dict, t: pd.Series) -> None:
     out += [f"| {n} | {r['time_auroc']:.3f} | {r['shuffled_auroc']:.3f}（{r['shuffled_95'][0]:.3f} 到 {r['shuffled_95'][1]:.3f}） | "
             f"{r['p']:.3f} | {r['time_recall']:.1%} | {r['shuffled_recall']:.1%} |"
             for n, r in (("邏輯迴歸", lr), ("隨機森林", res["RF"]))]
-    out += ["", "## 逐段", "", "| 測試區段 | 訓練筆數 | 不良數 | 不良率 | 邏輯迴歸 AUROC | 隨機森林 AUROC |",
+    out += ["", "## 事後檢查：保留每個時點的良／不良，只在同類裡互換產品", "",
+            "| 模型 | 時序 AUROC | 互換後 AUROC（95% 範圍） | p |", "| --- | ---: | ---: | ---: |"]
+    out += [f"| {n} | {r['time_auroc']:.3f} | {r['strict_auroc']:.3f}（{r['strict_95'][0]:.3f} 到 {r['strict_95'][1]:.3f}） | "
+            f"{r['strict_p']:.3f} |" for n, r in (("邏輯迴歸", lr), ("隨機森林", res["RF"]))]
+    out += ["", f"訓練起點的第一個區段不良率為 {res['first_fail_rate']:.1%}。", "", "## 逐段", "", "| 測試區段 | 訓練筆數 | 不良數 | 不良率 | 邏輯迴歸 AUROC | 隨機森林 AUROC |",
             "| --- | ---: | ---: | ---: | ---: | ---: |"]
     out += [f"| {t[edge[k + 1]]:%Y-%m-%d} 到 {t[edge[k + 2] - 1]:%Y-%m-%d} | {a['n_train']} | {a['fails']} | {a['fail_rate']:.1%} | "
             f"{a['auroc']:.3f} | {b['auroc']:.3f} |" for k, (a, b) in enumerate(zip(lr["time"], res["RF"]["time"]))]

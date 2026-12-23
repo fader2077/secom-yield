@@ -29,3 +29,9 @@ def test_top_t_ranks_the_real_signal_first_and_survives_constant_columns():
     x[:, 9] = np.nan
     chosen = secom.top_t(x, y)
     assert chosen[0] == 7 and not {8, 9} & set(chosen)
+
+
+def test_swap_keeps_the_label_sequence():
+    y = np.random.default_rng(3).integers(0, 2, 100)
+    o = secom.swap_within_class(y, 0)
+    assert (y[o] == y).all() and sorted(o) == list(range(100)) and (o != np.arange(100)).any()
