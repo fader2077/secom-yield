@@ -7,6 +7,7 @@ Rules, written before any model was fitted: PREREG.md.
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -69,7 +70,8 @@ def mean(rows: list[dict], key: str = "auroc") -> float:
 def top_t(x, y) -> np.ndarray:
     """The TOP columns with the largest absolute Welch t between fails and passes."""
     a, b = x[y == 1], x[y == 0]
-    with np.errstate(all="ignore"):
+    with np.errstate(all="ignore"), warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a constant column has too few samples for a variance
         t = (np.nanmean(a, 0) - np.nanmean(b, 0)) / np.sqrt(
             np.nanvar(a, 0) / (~np.isnan(a)).sum(0) + np.nanvar(b, 0) / (~np.isnan(b)).sum(0))
     return np.argsort(-np.nan_to_num(np.abs(t), nan=-1, posinf=-1))[:TOP]
